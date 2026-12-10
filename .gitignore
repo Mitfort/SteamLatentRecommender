@@ -1,2 +1,17 @@
 # Venv
 .venv/
+
+# Data
+data/*
+
+# Logs
+mlruns/
+mlflow.db
+artifacts/
+
+# Model
+*.onnx
+*.index
+
+# Python 
+__pycache__/
