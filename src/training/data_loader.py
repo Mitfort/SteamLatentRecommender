@@ -79,10 +79,100 @@ def build_features_and_interactions(
     df['combined_tags'] = df['tag_list'] + df['genre_list']
 
     # Sort by popularity (#reviews / #owners) and select top N games 
-    df["review_count"] = pd.to_numeric(df.get('igdb_popularity', 10), errors="coerce").fillna(10)
+    df["review_count"] = pd.to_numeric(
+        df["igdb_popularity"] if "igdb_popularity" in df else pd.Series(10.0, index=df.index),
+        errors="coerce",
+    ).fillna(10.0)
 
     df = df[df['combined_tags'].map(len) >= 2].head(max_games).reset_index(drop=True)
 
     df['item_idx'] = np.arange(len(df))
 
-    pass 
+    # 1. Multi-hot encode tags and genres
+    all_tags = pd.Series([tag for tags in df["combined_tags"] for tag in tags])
+    top_tags = all_tags.value_counts().head(num_top_tags).index.tolist()
+
+    filtered_tags = df['combined_tags'].apply(lambda tags: [t for t in tags if t in top_tags])
+
+    mlb = MultiLabelBinarizer(classes=top_tags, sparse_output=False)
+
+    tag_matrix = np.asarray(mlb.fit_transform(filtered_tags), dtype=np.float32)
+
+    # 2. Numerical features (price, review_count, release_year)
+
+    price_series = pd.to_numeric(
+        df["current_price"] if "current_price" in df else pd.Series(30.0, index=df.index),
+        errors="coerce",
+    ).fillna(30.0)
+    score_series = pd.to_numeric(
+        df["igdb_score"] if "igdb_score" in df else pd.Series(50.0, index=df.index),
+        errors="coerce",
+    ).fillna(50.0)
+
+    price = price_series.to_numpy(dtype=np.float64)
+    score = score_series.to_numpy(dtype=np.float64)
+    num_features = np.column_stack([np.log1p(np.clip(price, 0, 400)), score / 100.0])
+
+    scaler = StandardScaler()
+    num_features_scaled = scaler.fit_transform(num_features).astype(np.float32)
+
+    ## Merge features into a single DataFrame
+    item_features = np.hstack([tag_matrix, num_features_scaled]).astype(np.float32)
+
+    ## Prepare metadata for API / UI
+    image_url = (
+        df["image"]
+        if "image" in df
+        else df["sid"].apply(
+            lambda sid: f"https://cdn.akamai.steamstatic.com/steam/apps/{sid}/header.jpg"
+        )
+    )
+    
+    metadata_df = pd.DataFrame({
+        "item_idx": df["item_idx"],
+        "app_id": df["sid"],
+        "name": df["name"],
+        "tags": df["combined_tags"].apply(lambda x: ", ".join(list(dict.fromkeys(x)))[:6]),
+        "price": np.round(np.clip(price, 0, 400), 2),
+        "score": np.round(score, 1),
+        "image_url": image_url,
+    })
+
+    # 3. Generate user-game interactions based on tag co-occurrence
+    # Simulate 4000 users 
+    num_users = 4000
+    interactions = []
+
+    norm_tags = tag_matrix / (np.linalg.norm(tag_matrix, axis=1, keepdims=True) + 1e-10)
+
+    for user_id in range(num_users):
+        anchor_idx = rng.integers(0, len(df))
+
+        sims = norm_tags @ norm_tags[anchor_idx]
+
+        # The higher the similarity, the more likely the user has interacted with the game
+        logits = sims * 6.0 + (score / 100.0) * 1.5 + rng.normal(0, 0.4, size=len(df))
+        probs = np.exp(logits - np.max(logits))
+
+        probs /= probs.sum()
+
+        n_liked = int(rng.integers(6, 18))
+        liked_items = rng.choice(len(df), size=n_liked, replace=False, p=probs)
+
+        for item_idx in liked_items:
+            interactions.append((user_id, int(item_idx)))
+        
+    interactions_df = pd.DataFrame(interactions, columns=["user_id", "item_idx"])
+
+    # Save processed data
+    np.save(processed_dir / "item_features.npy", item_features)
+    metadata_df.to_parquet(processed_dir / "games_metadata.parquet", index=False)
+    interactions_df.to_parquet(processed_dir / "interactions.parquet", index=False)
+
+    logger.info(f"Processed data saved to {processed_dir}.")
+
+    return metadata_df, item_features, interactions_df
+
+if __name__ == "__main__":
+    raw_path = download_steam_data()
+    build_features_and_interactions(raw_path)
