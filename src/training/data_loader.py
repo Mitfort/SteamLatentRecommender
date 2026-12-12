@@ -1,5 +1,7 @@
+import gzip
 import json 
 import logging
+import shutil
 import urllib.request
 
 from pathlib import Path
@@ -14,7 +16,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 PUBLIC_STEAM_MIRROR_URL = (
-    "https://raw.githubusercontent.com/leinstay/steamdb/main/steamdb.json"
+    "https://github.com/leinstay/steamdb/releases/latest/download/steamdb.min.json.gz"
 )
 
 def download_steam_data(raw_dir:Path = settings.DATA_RAW_DIR) -> Path:
@@ -28,16 +30,23 @@ def download_steam_data(raw_dir:Path = settings.DATA_RAW_DIR) -> Path:
         logger.info(f"Raw steam data already exists at {target_file}. Skipping download.")
         return target_file
 
+    compressed_file = raw_dir / "steamdb.min.json.gz"
     logger.info(f"Downloading raw steam data from {PUBLIC_STEAM_MIRROR_URL} to {target_file}...")
 
     try:
-        urllib.request.urlretrieve(PUBLIC_STEAM_MIRROR_URL, target_file)
+        urllib.request.urlretrieve(PUBLIC_STEAM_MIRROR_URL, compressed_file)
+        with gzip.open(compressed_file, "rb") as source, open(target_file, "wb") as target:
+            shutil.copyfileobj(source, target)
+        compressed_file.unlink(missing_ok=True)
         logger.info(f"Successfully downloaded raw steam data to {target_file}.")
     except Exception as e:
+        compressed_file.unlink(missing_ok=True)
+        target_file.unlink(missing_ok=True)
         logger.error(f"Failed to download raw steam data: {e}")
         raise
 
     return target_file
+
 
 def build_features_and_interactions(
     raw_file: Path, 
@@ -57,6 +66,24 @@ def build_features_and_interactions(
         raw_data = json.load(f)
 
     df = pd.DataFrame(raw_data)
+
+    # Compatibility aliases for current SteamDB release schema.
+    if "sid" not in df:
+        df["sid"] = df["steam_appid"] if "steam_appid" in df else np.nan
+
+    if "igdb_popularity" not in df:
+        df["igdb_popularity"] = (
+            df["steam_reviews_count"] if "steam_reviews_count" in df else 10.0
+        )
+
+    if "current_price" not in df:
+        if "price_final_usd" in df:
+            df["current_price"] = pd.to_numeric(df["price_final_usd"], errors="coerce") / 100.0
+        else:
+            df["current_price"] = 30.0
+
+    if "igdb_score" not in df:
+        df["igdb_score"] = df["gg_score"] if "gg_score" in df else 50.0
 
     # Cleaning and filtering games with full metadata
     df = df.dropna(subset=["sid", "name", "tags"]).copy()
