@@ -15,7 +15,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 def export_production_artifacts(
-    checkpoint_path: Path = settings.ARTIFACTS_DIR / "best_two_tower.pth",
+    checkpoint_path: Path = settings.ARTIFACTS_DIR / "best_model.pth",
     artifacts_dir: Path = settings.ARTIFACTS_DIR
 ) -> None:
     """
@@ -37,7 +37,7 @@ def export_production_artifacts(
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
 
     model = TwoTowerRecommender(
-        features_dim=checkpoint["features_dim"],
+        features_dim=checkpoint["feature_dim"],
         hidden_dim=checkpoint["hidden_dim"],
         embedding_dim=checkpoint["embedding_dim"]
     )
@@ -46,7 +46,7 @@ def export_production_artifacts(
     model.eval()
 
     # 2. Export UserTower to ONNX format
-    dummy_user_input = torch.randn(1, checkpoint['features_dim'], device=device, dtype=torch.float32)
+    dummy_user_input = torch.randn(1, checkpoint['feature_dim'], device=device, dtype=torch.float32)
 
     onnx_path = settings.USER_TOWER_ONNX_PATH
 

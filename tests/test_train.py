@@ -53,7 +53,7 @@ def test_run_training_completes_three_epochs(tmp_path: Path) -> None:
         assert [point.step for point in history] == [0, 1, 2]
         assert all(np.isfinite(point.value) for point in history)
 
-    checkpoint = torch.load(artifacts / "best_model.pt", map_location="cpu", weights_only=True)
+    checkpoint = torch.load(artifacts / "best_model.pth", map_location="cpu", weights_only=True)
     ndcg = client.get_metric_history(run.info.run_id, "ndcg_at_10")
     best = max(ndcg, key=lambda point: point.value)
     assert checkpoint["epoch"] in {point.step for point in ndcg if point.value == best.value}

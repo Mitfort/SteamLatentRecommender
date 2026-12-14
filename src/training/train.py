@@ -172,7 +172,7 @@ def run_training() -> Path:
 
     # 3. Run 2: Hybrid Two-Tower Neural Network 
     settings.ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
-    best_checkpoint_path = settings.ARTIFACTS_DIR / "best_model.pt"
+    best_checkpoint_path = settings.ARTIFACTS_DIR / "best_model.pth"
     best_ndcg = -1.0
 
     with mlflow.start_run(run_name="two-tower-neural-net"):
