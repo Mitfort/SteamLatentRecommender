@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Steam Latent Space Recommender</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+    <div>
+      <h1 class="text-xl font-bold text-sky-400">Steam Latent Space Recommender</h1>
+      <p class="text-xs text-slate-400">Two-Tower PyTorch → ONNX Runtime + FAISS Vector Search + UCB Contextual Bandit</p>
+    </div>
+    <div class="flex items-center gap-4 text-xs">
+      <span id="latency-badge" class="px-3 py-1 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">
+        Latency: -- ms
+      </span>
+      <button onclick="resetSession()" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition">
+        Reset Profile
+      </button>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <!-- Lewa kolumna: Wybór gier i suwak UCB -->
+    <section class="lg:col-span-5 space-y-5">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="flex justify-between items-center mb-2">
+          <label for="ucb-slider" class="text-sm font-semibold text-slate-200">
+            UCB Exploration vs. Exploitation
+          </label>
+          <span id="ucb-value" class="text-xs font-mono text-sky-400">0.20</span>
+        </div>
+        <input id="ucb-slider" type="range" min="0" max="1.5" step="0.05" value="0.2"
+               oninput="document.getElementById('ucb-value').innerText = parseFloat(this.value).toFixed(2)"
+               onchange="updateRecommendations()"
+               class="w-full accent-sky-500 cursor-pointer" />
+        <div class="flex justify-between text-[11px] text-slate-400 mt-1">
+          <span>Pure Exploitation (Best Match)</span>
+          <span>High Exploration (Hidden Gems)</span>
+        </div>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-sm font-semibold text-slate-200 mb-1">1. Rate Games (Cold-Start Seed)</h2>
+        <p class="text-xs text-slate-400 mb-3">Click Like or Dislike to move your embedding vector in real time.</p>
+        <div id="starter-grid" class="space-y-2 max-h-[520px] overflow-y-auto pr-1"></div>
+      </div>
+    </section>
+
+    <!-- Prawa kolumna: Mapa 2D UMAP + Top Rekomendacje -->
+    <section class="lg:col-span-7 space-y-5">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="flex justify-between items-center mb-2">
+          <h2 class="text-sm font-semibold text-slate-200">2. Live 2D Latent Space (UMAP Projection)</h2>
+          <span class="text-xs text-slate-400">White Star = Your Live User Vector</span>
+        </div>
+        <div id="latent-map" class="w-full h-[360px]"></div>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-sm font-semibold text-slate-200 mb-3">3. Top Real-Time Recommendations</h2>
+        <div id="recs-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const liked = new Set();
+    const disliked = new Set();
+    let mapPoints = [];
+    let starterGames = [];
+
+    async function initApp() {
+      const res = await fetch('/api/init');
+      const data = await res.json();
+      mapPoints = data.umap_points;
+      starterGames = data.starter_games;
+      renderStarterGames();
+      await updateRecommendations();
+    }
+
+    function toggleVote(idx, type) {
+      if (type === 'like') {
+        if (liked.has(idx)) liked.delete(idx);
+        else { liked.add(idx); disliked.delete(idx); }
+      } else {
+        if (disliked.has(idx)) disliked.delete(idx);
+        else { disliked.add(idx); liked.delete(idx); }
+      }
+      renderStarterGames();
+      updateRecommendations();
+    }
+
+    function resetSession() {
+      liked.clear();
+      disliked.clear();
+      document.getElementById('ucb-slider').value = 0.2;
+      document.getElementById('ucb-value').innerText = '0.20';
+      renderStarterGames();
+      updateRecommendations();
+    }
+
+    function renderStarterGames() {
+      const container = document.getElementById('starter-grid');
+      container.innerHTML = starterGames.map(g => {
+        const isLiked = liked.has(g.item_idx);
+        const isDisliked = disliked.has(g.item_idx);
+        return `
+          <div class="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-950/70 border ${isLiked ? 'border-emerald-500/70' : isDisliked ? 'border-rose-500/70' : 'border-slate-800'}">
+            <div class="min-w-0">
+              <div class="text-sm font-medium truncate">${g.name}</div>
+              <div class="text-[11px] text-slate-400 truncate">${g.tags}</div>
+            </div>
+            <div class="flex shrink-0 gap-1.5">
+              <button onclick="toggleVote(${g.item_idx}, 'like')"
+                class="px-2.5 py-1 rounded text-xs font-medium transition ${isLiked ? 'bg-emerald-600 text-white' : 'bg-slate-800 hover:bg-emerald-900/50 text-slate-300'}">
+                Like
+              </button>
+              <button onclick="toggleVote(${g.item_idx}, 'dislike')"
+                class="px-2.5 py-1 rounded text-xs font-medium transition ${isDisliked ? 'bg-rose-600 text-white' : 'bg-slate-800 hover:bg-rose-900/50 text-slate-300'}">
+                Dislike
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function updateRecommendations() {
+      const ucbWeight = parseFloat(document.getElementById('ucb-slider').value);
+      const res = await fetch('/api/recommend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          liked_indices: Array.from(liked),
+          disliked_indices: Array.from(disliked),
+          exploration_weight: ucbWeight,
+          top_k: 6
+        })
+      });
+      const data = await res.json();
+      document.getElementById('latency-badge').innerText = `ONNX + FAISS Latency: ${data.inference_time_ms} ms`;
+      renderRecommendations(data.recommendations);
+      renderMap(data.user_umap_x, data.user_umap_y, data.recommendations);
+    }
+
+    function renderRecommendations(recs) {
+      const container = document.getElementById('recs-grid');
+      container.innerHTML = recs.map(g => `
+        <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 flex flex-col justify-between">
+          <div>
+            <div class="flex justify-between items-start gap-2">
+              <h3 class="text-sm font-semibold text-sky-300 line-clamp-1">${g.name}</h3>
+              <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-emerald-400">
+                ${(g.similarity * 100).toFixed(1)}%
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-1 line-clamp-1">${g.tags}</p>
+          </div>
+          <div class="flex justify-between items-center mt-3 pt-2 border-t border-slate-800/80 text-[11px] text-slate-400">
+            <span>Score: ${g.score} | $${g.price}</span>
+            <span class="font-mono text-slate-500">UCB: ${g.ucb_score}</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderMap(userX, userY, recs) {
+      const bgTrace = {
+        x: mapPoints.map(p => p.umap_x),
+        y: mapPoints.map(p => p.umap_y),
+        text: mapPoints.map(p => `${p.name} (${p.primary_tag})`),
+        mode: 'markers',
+        type: 'scattergl',
+        name: 'Steam Catalog',
+        hoverinfo: 'text',
+        marker: { size: 5, color: 'rgba(100, 116, 139, 0.35)' }
+      };
+
+      const recTrace = {
+        x: recs.map(r => r.umap_x),
+        y: recs.map(r => r.umap_y),
+        text: recs.map(r => `REC: ${r.name}`),
+        mode: 'markers',
+        type: 'scatter',
+        name: 'Top Recommendations',
+        hoverinfo: 'text',
+        marker: { size: 11, color: '#38bdf8', line: { color: '#0f172a', width: 1.5 } }
+      };
+
+      const userTrace = {
+        x: [userX],
+        y: [userY],
+        text: ['YOU (Live Embedding)'],
+        mode: 'markers',
+        type: 'scatter',
+        name: 'Your Taste Vector',
+        hoverinfo: 'text',
+        marker: { size: 16, symbol: 'star', color: '#ffffff', line: { color: '#f43f5e', width: 2 } }
+      };
+
+      const layout = {
+        paper_bgcolor: 'rgba(0,0,0,0)',
+        plot_bgcolor: 'rgba(2,6,23,0.6)',
+        margin: { l: 20, r: 20, t: 10, b: 20 },
+        showlegend: true,
+        legend: { orientation: 'h', y: -0.05, font: { color: '#94a3b8', size: 11 } },
+        xaxis: { showgrid: false, zeroline: false, showticklabels: false },
+        yaxis: { showgrid: false, zeroline: false, showticklabels: false }
+      };
+
+      Plotly.react('latent-map', [bgTrace, recTrace, userTrace], layout, { displayModeBar: false, responsive: true });
+    }
+
+    initApp();
+  </script>
+</body>
+</html>

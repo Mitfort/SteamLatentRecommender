@@ -201,7 +201,7 @@ class RecommendationEngine:
 
         return GameItem(
             item_idx=int(row["item_idx"]),
-            app_idx=int(row["app_idx"]),
+            app_idx=int(row["app_id"]),
             name=str(row["name"]),
             tags=str(row["tags"]),
             primary_tag=str(row["primary_tag"]),
