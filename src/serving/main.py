@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -60,6 +60,21 @@ async def get_initial_state() -> dict:
         "starter_games": [g.model_dump() for g in engine.get_starter_games(limit=12)],
         "umap_points": engine.get_map_points(max_points=1200)
     }
+
+@app.get("/api/search")
+async def search_games(q:str = Query(default="", max_length=100)) -> list[dict]:
+    """
+    Searches for games based on a query string.
+
+    Args:
+        q (str): Query string to search for games.
+    Returns:
+        list[dict]: List of matching games with their details.
+    """
+    if engine is None: 
+        raise HTTPException(status_code=503, detail="Recommendation engine not initialized.")
+
+    return [g.model_dump() for g in engine.search_games(query=q, limit=25)]
 
 @app.post("/api/recommend", response_model=RecommendResponse)
 async def recommend_games(payload: RecommendRequest) -> RecommendResponse:

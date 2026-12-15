@@ -43,17 +43,21 @@ class RecommendationEngine:
         self.starter_indices = top_popular["item_idx"].tolist()
 
 
-    def get_map_points(self, max_points:int = 1200) -> list[dict]:
+
+    def get_map_points(self, max_points:int = -1) -> list[dict]:
         """
         Returns a list of dictionaries containing the UMAP coordinates and metadata for each game.
         This is used for visualizing the games in a 2D space.
 
         Args:
-            max_points (int): Maximum number of points to return. Defaults to 1200.
+            max_points (int): Maximum number of points to return. Defaults to -1 (all points).
 
         Returns:
             list[dict]: List of dictionaries with UMAP coordinates and metadata.
         """
+        if max_points <= 0 or max_points > len(self.metadata):
+            max_points = len(self.metadata)
+
         subset = self.metadata.head(max_points)
 
         return subset[
@@ -72,6 +76,29 @@ class RecommendationEngine:
         chosen = self.starter_indices[::step][:limit]
 
         return [self._row_to_game_item(self.metadata.iloc[idx]) for idx in chosen]
+
+    def search_games(self, query: str, limit: int = 25) -> list[GameItem]:
+        """
+        Searches for games based on a query string.
+
+        Args:
+            query (str): The search query.
+            limit (int): Maximum number of results to return. Defaults to 25.
+        """
+        q = query.strip().lower()
+
+        if not q:
+            return self.get_starter_games(limit=limit)
+
+        # Simple substring search in game names
+        name_match = self.metadata[self.metadata["name"].str.lower().str.contains(q, regex=False, na=False)]
+        tag_match = self.metadata["tags"].str.lower().str.contains(q, regex=False, na=False)
+
+        matched = self.metadata[name_match | tag_match].sort_values(
+            "interaction_count", ascending=False
+        ).head(limit)
+
+        return [self._row_to_game_item(row) for _, row in matched.iterrows()]
 
     def _compute_user_profile(
         self,
@@ -168,6 +195,16 @@ class RecommendationEngine:
         # Sort candidates by UCB score in descending order
         scored_candidates.sort(reverse=True, key=lambda x: x[0])
         top_results = scored_candidates[:request.top_k]
+
+        if top_results:
+            rec_ids = [r[2] for r in top_results]
+            weights = np.array([max(r[1], 0.0) + 1e-6 for r in top_results], dtype=np.float32)
+            weights /= weights.sum()
+
+            rec_x = np.array(self.metadata.iloc[rec_ids]["umap_x"], dtype=np.float32)
+            rec_y = np.array(self.metadata.iloc[rec_ids]["umap_y"], dtype=np.float32)
+            user_x = float(np.sum(rec_x * weights))
+            user_y = float(np.sum(rec_y * weights))
 
         # 5. Prepare the response
         recommendations = [
